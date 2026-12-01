@@ -35,6 +35,7 @@ read deals and client agreements.
 | `POST /notes` | Add a note. Body: `body` plus one or more of `candidate_id`, `company_id`, `contact_id`, `deal_id`. |
 | `POST /tasks` | Add a task: `title`, optional `details`, `due_date` (YYYY-MM-DD), `priority` (low, normal, high), and links as for notes. |
 | `GET /notes/{id}` | One note. |
+| `POST /documents` | Add a file to a candidate's folder: `candidate_id`, `folder` (`resumes`), `file_name` (.pdf, .doc, .docx), `content_base64` (up to 3 MB), optional `sha256`. Stored at `candidates/{id}/files/{date}-{suffix}-{name}` in the private bucket. The same bytes on the same candidate return the existing file with `created: false`. Never changes the candidate record. |
 | `GET /deals?stage=&company_id=&limit=` | List deals. |
 | `POST /deals` | Create a deal. Needs `name` and `company_id`. An open deal (not won or lost) with the same name at the same company is returned with `created: false` instead of a duplicate. A `contact_id` must belong to that company. |
 | `GET /deals/{id}` | One deal. |

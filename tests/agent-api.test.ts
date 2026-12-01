@@ -143,3 +143,38 @@ describe("agent API agreements", () => {
     }
   });
 });
+
+describe("agent API candidate files", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const pdf = Buffer.from("%PDF-1.4 resume").toString("base64");
+
+  it("validates the file before touching the database", async () => {
+    const bad: Record<string, unknown>[] = [
+      { candidate_id: "nope", folder: "resumes", file_name: "cv.pdf", content_base64: pdf },
+      { candidate_id: id, folder: "invoices", file_name: "cv.pdf", content_base64: pdf },
+      { candidate_id: id, folder: "resumes", file_name: "cv.exe", content_base64: pdf },
+      { candidate_id: id, folder: "resumes", file_name: "cv.pdf", content_base64: "not base64!" },
+      { candidate_id: id, folder: "resumes", file_name: "cv.pdf", content_base64: pdf, sha256: "0".repeat(64) },
+      { candidate_id: id, folder: "resumes", file_name: "cv.pdf",
+        content_base64: Buffer.alloc(3 * 1024 * 1024 + 1).toString("base64") },
+    ];
+    for (const b of bad) expect((await routeAgentRequest("POST", ["documents"], ctx(b))).status).toBe(422);
+  });
+
+  it("returns the existing file instead of a second copy of the same bytes", async () => {
+    const existing = { id: "d1", file_name: "cv.pdf", folder: "resumes", sha256: sha256Hex(Buffer.from("%PDF-1.4 resume")) };
+    const seen: string[] = [];
+    const chain = (rows: unknown) => {
+      const c: Record<string, unknown> = {};
+      for (const m of ["select", "eq", "limit"]) c[m] = (...a: unknown[]) => { seen.push(`${m}:${a.join(",")}`); return c; };
+      c.maybeSingle = async () => ({ data: { id } });
+      c.then = (r: (v: unknown) => unknown) => r({ data: rows });
+      return c;
+    };
+    const db = { from: (t: string) => { seen.push(`from:${t}`); return chain(t === "documents" ? [existing] : []); } } as never;
+    const res = await routeAgentRequest("POST", ["documents"], { db, agent, query: new URLSearchParams(),
+      body: { candidate_id: id, folder: "resumes", file_name: "cv.pdf", content_base64: pdf } });
+    expect(res).toEqual({ status: 200, body: { document: existing, created: false } });
+    expect(seen).toContain(`eq:sha256,${existing.sha256}`);
+  });
+});

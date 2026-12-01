@@ -5,6 +5,8 @@ import { isUuid, validateCompanyInput, validateContactInput, COMPANY_FIELD_NAMES
 import { CANDIDATE_FIELD_NAMES, isCandidateStatus, validateCandidateInput } from "@/lib/candidates";
 import { DEAL_FIELD_NAMES, isCompanyStatus, isDealStage, validateDealInput, validateNoteBody, validateTaskInput } from "@/lib/crm";
 import type { Agent } from "@/lib/agent-api/keys";
+import { sha256Hex } from "@/lib/crypto";
+import { storeDocument } from "@/lib/documents/store";
 
 export type ApiResult = { status: number; body: unknown };
 type Ctx = { db: SupabaseClient; agent: Agent; query: URLSearchParams; body: Record<string, unknown> };
@@ -98,6 +100,8 @@ export async function routeAgentRequest(method: string, segments: string[], ctx:
       return getDeal(ctx, id!);
     case "PATCH deals/:id":
       return updateDeal(ctx, id!);
+    case "POST documents":
+      return uploadCandidateDocument(ctx);
     case "GET agreements":
       return listAgreements(ctx);
     case "GET agreements/:id":
@@ -187,6 +191,75 @@ async function updateCandidate({ db, agent, body }: Ctx, id: string): Promise<Ap
     detail: { via: "agent_api", fields: Object.keys(body) },
   });
   return ok({ candidate: data });
+}
+
+// ---------------------------------------------------------------------------
+// Candidate files (Lee, 2026-12-01: resumes from intake email land on the candidate's record)
+// ---------------------------------------------------------------------------
+
+// Vercel refuses request bodies over 4.5 MB; base64 adds a third, so files stop at 3 MB.
+export const AGENT_UPLOAD_MAX_BYTES = 3 * 1024 * 1024;
+export const AGENT_UPLOAD_TYPES: Record<string, string> = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+const AGENT_UPLOAD_FOLDERS = ["resumes"] as const;
+
+// Adds a file to a candidate's folder. Same bytes on the same candidate (by SHA-256) return the existing row
+// instead of a second copy. Never changes the candidate record itself.
+async function uploadCandidateDocument({ db, agent, body }: Ctx): Promise<ApiResult> {
+  const candidateId = String(body.candidate_id ?? "").trim();
+  const folder = String(body.folder ?? "").trim();
+  const fileName = String(body.file_name ?? "").trim();
+  const errors: Record<string, string> = {};
+  if (!isUuid(candidateId)) errors.candidate_id = "A candidate id is required.";
+  if (!(AGENT_UPLOAD_FOLDERS as readonly string[]).includes(folder)) errors.folder = `Folder must be one of: ${AGENT_UPLOAD_FOLDERS.join(", ")}.`;
+  const ext = fileName.toLowerCase().split(".").pop() ?? "";
+  const mime = AGENT_UPLOAD_TYPES[ext];
+  if (!fileName || !mime) errors.file_name = "A PDF or Word file name is required.";
+  const b64 = String(body.content_base64 ?? "");
+  let bytes = new Uint8Array();
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) errors.content_base64 = "Send the file as base64.";
+  else bytes = new Uint8Array(Buffer.from(b64, "base64"));
+  if (!errors.content_base64 && bytes.byteLength === 0) errors.content_base64 = "The file is empty.";
+  if (bytes.byteLength > AGENT_UPLOAD_MAX_BYTES) errors.content_base64 = "Files are limited to 3 MB.";
+  const sha256 = bytes.byteLength ? sha256Hex(bytes) : "";
+  if (body.sha256 !== undefined && String(body.sha256) !== sha256) errors.sha256 = "The SHA-256 does not match the file.";
+  if (Object.keys(errors).length) return fail(422, "Invalid file.", errors);
+
+  const { data: candidate } = await db.from("candidates").select("id").eq("id", candidateId).maybeSingle();
+  if (!candidate) return fail(404, "Candidate not found.");
+  const { data: existing } = await db
+    .from("documents")
+    .select("id, file_name, folder, storage_path, sha256, created_at")
+    .eq("candidate_id", candidateId)
+    .eq("sha256", sha256)
+    .limit(1);
+  if (existing && existing.length > 0) return ok({ document: existing[0], created: false });
+
+  const stored = await storeDocument({
+    client: db,
+    candidateId,
+    folder,
+    kind: "uploaded",
+    fileName,
+    bytes,
+    contentType: mime,
+    createdBy: null,
+  });
+  await writeAudit(db, {
+    actor: agent.actor,
+    action: "file_uploaded",
+    candidateId,
+    detail: { via: "agent_api", folder, file_name: fileName, sha256 },
+  });
+  const { data: row } = await db
+    .from("documents")
+    .select("id, file_name, folder, storage_path, sha256, created_at")
+    .eq("id", stored.id)
+    .single();
+  return ok({ document: row ?? { id: stored.id, sha256 }, created: true }, 201);
 }
 
 // ---------------------------------------------------------------------------
