@@ -22,7 +22,7 @@ export default async function DashboardPage() {
   const monthStart = `${today.slice(0, 7)}-01`;
 
   const [dealsRes, tasksRes, companiesRes, contactsCountRes, auditRes] = await Promise.all([
-    supabase.from("deals").select("id, name, stage, estimated_value, closed_at, company_id"),
+    supabase.from("deals").select("id, name, stage, estimated_value, closed_at, company_id").is("archived_at", null),
     supabase
       .from("tasks")
       .select("id, title, details, due_date, priority, status, company_id, deal_id")
@@ -30,8 +30,8 @@ export default async function DashboardPage() {
       .or(`due_date.lte.${weekAhead},due_date.is.null`)
       .order("due_date", { ascending: true, nullsFirst: false })
       .limit(50),
-    supabase.from("companies").select("id, name, status"),
-    supabase.from("contacts").select("id", { count: "exact", head: true }),
+    supabase.from("companies").select("id, name, status").is("archived_at", null),
+    supabase.from("contacts").select("id", { count: "exact", head: true }).is("archived_at", null),
     supabase.from("audit_log").select("id, action, company_id, detail, created_at").order("created_at", { ascending: false }).limit(12),
   ]);
 

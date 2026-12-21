@@ -3,6 +3,7 @@
 
 import type { RecordFieldSpec } from "@/lib/records";
 import { parseMoney } from "@/lib/crm";
+import { OUTREACH_STATUSES, parseTimestamp, validateOutreachFields } from "@/lib/recruiting";
 
 export const CANDIDATE_STATUSES = [
   { value: "new", label: "New" },
@@ -51,6 +52,10 @@ export const CANDIDATE_FIELDS: readonly RecordFieldSpec[] = [
   { name: "desired_salary", label: "Desired salary (USD)", maxLength: 20, hint: "For example, 85000" },
   { name: "linkedin_url", label: "LinkedIn profile", type: "url", maxLength: 300 },
   { name: "source", label: "Source", maxLength: 200, hint: "For example, referral, Indeed, LinkedIn" },
+  { name: "contact_status", label: "Contacted status", type: "select", options: OUTREACH_STATUSES, hint: "Defaults to Not contacted" },
+  { name: "last_contacted_at", label: "Last contacted", type: "date" },
+  { name: "owner", label: "Owner / rep", maxLength: 100 },
+  { name: "agreement_signed_at", label: "Agreement signed on", type: "date", hint: "For agreements signed outside the CRM, such as Adobe Sign" },
   { name: "background", label: "Background and notes", type: "textarea", maxLength: 6000, full: true },
 ];
 
@@ -70,6 +75,10 @@ export type CandidateColumns = {
   linkedin_url: string | null;
   source: string | null;
   background: string | null;
+  contact_status: string;
+  last_contacted_at: string | null;
+  owner: string | null;
+  agreement_signed_at?: string | null;
 };
 
 export function validateCandidateInput(
@@ -89,6 +98,10 @@ export function validateCandidateInput(
   if (values.linkedin_url && !/^(https?:\/\/)?([a-z0-9-]+\.)*linkedin\.com\/\S+$/i.test(values.linkedin_url)) {
     errors.linkedin_url = "Enter a LinkedIn profile link, such as linkedin.com/in/name.";
   }
+  const outreach = validateOutreachFields(values, null);
+  Object.assign(errors, outreach.errors);
+  const signed = parseTimestamp(values.agreement_signed_at ?? "");
+  if (signed === false) errors.agreement_signed_at = "Enter a date such as 2026-11-20.";
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
   const orNull = (k: string) => (values[k] ? values[k] : null);
@@ -108,6 +121,12 @@ export function validateCandidateInput(
       linkedin_url: orNull("linkedin_url"),
       source: orNull("source"),
       background: orNull("background"),
+      contact_status: outreach.data.contact_status ?? "not contacted",
+      last_contacted_at: outreach.data.last_contacted_at ?? null,
+      owner: outreach.data.owner ?? null,
+      // Left out when the form or request did not carry the field, so an
+      // update never clears a date set by the online signing flow.
+      ...("agreement_signed_at" in values ? { agreement_signed_at: signed || null } : {}),
     },
   };
 }

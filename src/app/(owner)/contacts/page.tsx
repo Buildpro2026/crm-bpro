@@ -9,7 +9,7 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
   const q = (rawQ ?? "").trim().slice(0, 100);
   const { supabase } = await requireOwner();
 
-  let query = supabase.from("contacts").select("id, name, title, email, phone, company_id").order("name").limit(500);
+  let query = supabase.from("contacts").select("id, name, title, email, phone, company_id").is("archived_at", null).order("name").limit(500);
   if (q) {
     // Strip characters that have meaning in a PostgREST or() filter.
     const term = q.replace(/[%,()*\\]/g, " ");

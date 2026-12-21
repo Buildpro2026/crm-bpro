@@ -48,7 +48,13 @@ describe("agent key check", () => {
 
   it("returns the agent for a valid key", async () => {
     lookup.mockResolvedValue({ data: { id: "1", name: "CRM_API_KEY", revoked_at: null }, error: null });
-    expect(await authenticateAgent(header())).toEqual({ keyId: "1", name: "CRM_API_KEY", actor: "agent:crm-api-key" });
+    expect(await authenticateAgent(header())).toEqual({
+      keyId: "1",
+      name: "CRM_API_KEY",
+      actor: "agent:crm-api-key",
+      scopes: ["read", "write"],
+      rateLimitPerMinute: undefined,
+    });
   });
 
   it("never touches the database for a malformed header", async () => {

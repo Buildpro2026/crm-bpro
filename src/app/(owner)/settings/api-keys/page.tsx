@@ -10,7 +10,7 @@ export default async function ApiKeysPage() {
   const { supabase } = await requireOwner();
   const { data: keys, error } = await supabase
     .from("api_keys")
-    .select("id, name, key_prefix, created_at, last_used_at, revoked_at")
+    .select("*")
     .order("created_at", { ascending: false });
 
   return (
@@ -26,6 +26,10 @@ export default async function ApiKeysPage() {
 
       <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
         <NewApiKey />
+        <p className="mt-3 text-xs text-slate-500">
+          Give the delete permission only to an agent that needs it. Without it, an agent cannot archive, delete or merge records.
+          Permissions are fixed when a key is created; to change them, create a new key and revoke the old one.
+        </p>
       </div>
 
       {error ? (
@@ -45,6 +49,10 @@ export default async function ApiKeysPage() {
                 <p className="text-xs text-slate-500">
                   Created {formatCentralDateTime(k.created_at)}
                   {k.last_used_at ? `, last used ${formatCentralDateTime(k.last_used_at)}` : ", never used"}
+                </p>
+                <p className="text-xs text-slate-500">
+                  Permissions: {(k.scopes ?? ["read", "write"]).join(", ")}
+                  {k.rate_limit_per_minute ? `  |  ${k.rate_limit_per_minute} requests a minute` : ""}
                 </p>
               </div>
               {k.revoked_at ? (

@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireOwner } from "@/lib/owner";
-import { CONTACT_FIELDS, isUuid } from "@/lib/records";
+import { CONTACT_FIELDS, fieldDefaults, isUuid } from "@/lib/records";
+import { RecordLifecycle } from "@/components/crm/record-lifecycle";
 import { FieldForm } from "@/components/field-form";
 import { updateContactAction } from "../../../../actions";
 
@@ -23,11 +24,7 @@ export default async function EditContactPage({
     .maybeSingle();
   if (!contact) notFound();
 
-  const defaults: Record<string, string> = {};
-  for (const field of CONTACT_FIELDS) {
-    const value = contact[field.name];
-    defaults[field.name] = typeof value === "string" ? value : "";
-  }
+  const defaults = fieldDefaults(CONTACT_FIELDS, contact);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -35,7 +32,12 @@ export default async function EditContactPage({
         <Link href={`/companies/${id}`} className="text-sm text-slate-600 hover:text-slate-900">
           Back to company
         </Link>
-        <h1 className="mt-2 text-2xl font-semibold text-slate-900">Edit contact</h1>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold text-slate-900">
+            Edit contact{contact.archived_at ? <span className="ml-2 text-sm font-normal text-zinc-600">(archived)</span> : null}
+          </h1>
+          <RecordLifecycle kind="contact" id={contactId} name={contact.name} archived={!!contact.archived_at} afterDeleteHref={`/companies/${id}`} />
+        </div>
       </div>
       <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
         <FieldForm

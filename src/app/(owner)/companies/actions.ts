@@ -5,28 +5,38 @@ import { revalidatePath } from "next/cache";
 import { requireOwner } from "@/lib/owner";
 import { writeAudit } from "@/lib/audit";
 import { readStrings, type FormState } from "@/lib/form-state";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  companyColumns,
+  contactColumns,
   COMPANY_FIELD_NAMES,
   CONTACT_FIELD_NAMES,
   isUuid,
   validateCompanyInput,
   validateContactInput,
 } from "@/lib/records";
+import { companyNameKey, normalizeDomain, normalizeEmail } from "@/lib/normalize";
 
-const orNull = (value: string) => (value ? value : null);
+// A live company with the same normalized name or website domain.
+async function companyDuplicate(db: SupabaseClient, values: Record<string, string>, excludeId?: string) {
+  const nameKey = companyNameKey(values.name);
+  const domain = normalizeDomain(values.website);
+  const filters = [nameKey ? `name_key.eq.${nameKey}` : "", domain ? `domain.eq.${domain}` : ""].filter(Boolean);
+  if (!filters.length) return null;
+  let q = db.from("companies").select("id, name").is("archived_at", null).or(filters.join(",")).limit(1);
+  if (excludeId) q = q.neq("id", excludeId);
+  const { data } = await q;
+  return data?.[0] ?? null;
+}
 
-function companyColumns(values: Record<string, string>) {
-  return {
-    name: values.name,
-    status: values.status || "prospect",
-    industry: orNull(values.industry),
-    phone: orNull(values.phone),
-    website: orNull(values.website),
-    hq_city: orNull(values.hq_city),
-    hq_state: orNull(values.hq_state),
-    source: orNull(values.source),
-    notes: orNull(values.notes),
-  };
+async function contactDuplicate(db: SupabaseClient, email: string, excludeId?: string) {
+  const key = normalizeEmail(email);
+  if (!key) return null;
+  let q = db.from("contacts").select("id, name, company_id, companies(name)").eq("email_key", key).is("archived_at", null).limit(1);
+  if (excludeId) q = q.neq("id", excludeId);
+  const { data } = await q;
+  const row = data?.[0] as unknown as { name: string; companies: { name: string } | null } | undefined;
+  return row ? `${row.name}${row.companies ? ` at ${row.companies.name}` : ""}` : null;
 }
 
 export async function createCompanyAction(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -35,6 +45,10 @@ export async function createCompanyAction(_prev: FormState, formData: FormData):
   const fieldErrors = validateCompanyInput(values);
   if (Object.keys(fieldErrors).length > 0) {
     return { error: "Please fix the highlighted fields.", fieldErrors, values };
+  }
+  const dup = await companyDuplicate(owner.supabase, values);
+  if (dup) {
+    return { error: `${dup.name} is already in the CRM (same name or website). Open it instead of adding a duplicate.`, values };
   }
 
   const { data, error } = await owner.supabase
@@ -69,6 +83,8 @@ export async function updateCompanyAction(_prev: FormState, formData: FormData):
   if (Object.keys(fieldErrors).length > 0) {
     return { error: "Please fix the highlighted fields.", fieldErrors, values };
   }
+  const dup = await companyDuplicate(owner.supabase, values, id);
+  if (dup) return { error: `${dup.name} already has that name or website. Merge the two instead.`, values };
 
   const { data, error } = await owner.supabase
     .from("companies")
@@ -99,16 +115,12 @@ export async function createContactAction(_prev: FormState, formData: FormData):
     return { error: "Please fix the highlighted fields.", fieldErrors, values };
   }
 
+  const dup = await contactDuplicate(owner.supabase, values.email);
+  if (dup) return { error: `That email already belongs to ${dup}.`, values };
+
   const { data, error } = await owner.supabase
     .from("contacts")
-    .insert({
-      company_id: companyId,
-      name: values.name,
-      title: orNull(values.title),
-      email: orNull(values.email),
-      phone: orNull(values.phone),
-      role_note: orNull(values.role_note),
-    })
+    .insert({ company_id: companyId, ...contactColumns(values) })
     .select("id")
     .single();
   if (error || !data) {
@@ -137,15 +149,12 @@ export async function updateContactAction(_prev: FormState, formData: FormData):
     return { error: "Please fix the highlighted fields.", fieldErrors, values };
   }
 
+  const dup = await contactDuplicate(owner.supabase, values.email, contactId);
+  if (dup) return { error: `That email already belongs to ${dup}.`, values };
+
   const { data, error } = await owner.supabase
     .from("contacts")
-    .update({
-      name: values.name,
-      title: orNull(values.title),
-      email: orNull(values.email),
-      phone: orNull(values.phone),
-      role_note: orNull(values.role_note),
-    })
+    .update(contactColumns(values))
     .eq("id", contactId)
     .eq("company_id", companyId)
     .select("id")

@@ -3,6 +3,7 @@ import { requireOwner } from "@/lib/owner";
 import { formatCentralDate } from "@/lib/time";
 import { CANDIDATE_STATUSES, isCandidateStatus } from "@/lib/candidates";
 import { CandidateStatusBadge } from "@/components/crm/badges";
+import { BulkBar, CsvImport } from "@/components/crm/record-lifecycle";
 
 export const metadata = { title: "Candidates" };
 export const dynamic = "force-dynamic";
@@ -10,9 +11,10 @@ export const dynamic = "force-dynamic";
 export default async function CandidatesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; status?: string }>;
+  searchParams: Promise<{ q?: string; status?: string; archived?: string }>;
 }) {
-  const { q: rawQ, status: rawStatus } = await searchParams;
+  const { q: rawQ, status: rawStatus, archived: rawArchived } = await searchParams;
+  const archived = rawArchived === "1";
   const q = (rawQ ?? "").trim().slice(0, 100);
   const status = rawStatus && isCandidateStatus(rawStatus) ? rawStatus : "";
   const { supabase } = await requireOwner();
@@ -22,6 +24,7 @@ export default async function CandidatesPage({
     .select("id, full_name, current_title, city, state, status, phone, agreement_signed_at, updated_at")
     .order("updated_at", { ascending: false })
     .limit(500);
+  query = archived ? query.not("archived_at", "is", null) : query.is("archived_at", null);
   if (q) {
     const term = q.replace(/[%,()*\\]/g, " ");
     query = query.or(
@@ -38,10 +41,17 @@ export default async function CandidatesPage({
           <h1 className="text-2xl font-semibold text-slate-900">Candidates</h1>
           <p className="text-sm text-slate-600">Everyone you represent, with their resumes, agreements, and history.</p>
         </div>
-        <Link href="/candidates/new" className="rounded-md bg-sky-800 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-900">
-          New candidate
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <a href="/candidates/export" download className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-100">
+            Export CSV
+          </a>
+          <Link href="/candidates/new" className="rounded-md bg-sky-800 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-900">
+            New candidate
+          </Link>
+        </div>
       </div>
+
+      <CsvImport kind="candidates" />
 
       <form className="flex flex-wrap gap-2" role="search">
         <label htmlFor="q" className="sr-only">
@@ -65,10 +75,14 @@ export default async function CandidatesPage({
             </option>
           ))}
         </select>
+        <label className="flex items-center gap-2 self-center text-sm text-slate-700">
+          <input type="checkbox" name="archived" value="1" defaultChecked={archived} />
+          Archived only
+        </label>
         <button type="submit" className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-100">
           Filter
         </button>
-        {q || status ? (
+        {q || status || archived ? (
           <Link href="/candidates" className="self-center text-sm text-slate-600 hover:text-slate-900">
             Clear
           </Link>
@@ -81,11 +95,16 @@ export default async function CandidatesPage({
         </p>
       ) : null}
 
+      {candidates && candidates.length > 0 ? <BulkBar kind="candidate" showingArchived={archived} /> : null}
+
       {candidates && candidates.length > 0 ? (
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
               <tr>
+                <th className="w-8 px-4 py-3">
+                  <span className="sr-only">Select</span>
+                </th>
                 <th className="px-4 py-3">Name</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="hidden px-4 py-3 md:table-cell">Title</th>
@@ -96,6 +115,9 @@ export default async function CandidatesPage({
             <tbody className="divide-y divide-slate-100">
               {candidates.map((c) => (
                 <tr key={c.id} className="hover:bg-slate-50">
+                  <td className="px-4 py-3">
+                    <input type="checkbox" name="bulk-id" value={c.id} aria-label={`Select ${c.full_name}`} />
+                  </td>
                   <td className="px-4 py-3">
                     <Link href={`/candidates/${c.id}`} className="font-medium text-sky-900 hover:underline">
                       {c.full_name}
@@ -119,7 +141,7 @@ export default async function CandidatesPage({
         </div>
       ) : !error ? (
         <div className="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
-          {q || status ? "No candidates match that filter." : "No candidates yet. Add your first candidate to start."}
+          {archived ? "No archived candidates." : q || status ? "No candidates match that filter." : "No candidates yet. Add your first candidate to start."}
         </div>
       ) : null}
     </div>

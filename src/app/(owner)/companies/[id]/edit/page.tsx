@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireOwner } from "@/lib/owner";
-import { COMPANY_FIELDS, isUuid } from "@/lib/records";
+import { COMPANY_FIELDS, fieldDefaults, isUuid } from "@/lib/records";
 import { FieldForm } from "@/components/field-form";
 import { updateCompanyAction } from "../../actions";
 
@@ -14,11 +14,7 @@ export default async function EditCompanyPage({ params }: { params: Promise<{ id
   const { data: company } = await supabase.from("companies").select("*").eq("id", id).maybeSingle();
   if (!company) notFound();
 
-  const defaults: Record<string, string> = {};
-  for (const field of COMPANY_FIELDS) {
-    const value = company[field.name];
-    defaults[field.name] = typeof value === "string" ? value : "";
-  }
+  const defaults = fieldDefaults(COMPANY_FIELDS, company);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
