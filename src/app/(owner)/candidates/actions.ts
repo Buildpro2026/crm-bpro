@@ -9,12 +9,25 @@ import { isUuid } from "@/lib/records";
 import { CANDIDATE_FIELD_NAMES, validateCandidateInput } from "@/lib/candidates";
 import { createCandidateAgreementLink, revokeCandidateAgreementLink } from "@/lib/candidates/agreement-service";
 import { formatCentralDateTime } from "@/lib/time";
+import { normalizeEmail } from "@/lib/normalize";
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+async function candidateWithEmail(db: SupabaseClient, email: string | null, excludeId?: string): Promise<string | null> {
+  const key = normalizeEmail(email);
+  if (!key) return null;
+  let q = db.from("candidates").select("full_name").eq("email_key", key).is("archived_at", null).limit(1);
+  if (excludeId) q = q.neq("id", excludeId);
+  const { data } = await q;
+  return data?.[0]?.full_name ?? null;
+}
 
 export async function createCandidateAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const owner = await requireOwner();
   const values = readStrings(formData, CANDIDATE_FIELD_NAMES);
   const result = validateCandidateInput(values);
   if (!result.ok) return { error: "Please fix the highlighted fields.", fieldErrors: result.errors, values };
+  const dup = await candidateWithEmail(owner.supabase, result.data.email);
+  if (dup) return { error: `${dup} already has that email. Open that record instead of adding a duplicate.`, values };
 
   const { data, error } = await owner.supabase
     .from("candidates")
@@ -41,6 +54,8 @@ export async function updateCandidateAction(_prev: FormState, formData: FormData
   const result = validateCandidateInput(values);
   if (!result.ok) return { error: "Please fix the highlighted fields.", fieldErrors: result.errors, values };
 
+  const dup = await candidateWithEmail(owner.supabase, result.data.email, id);
+  if (dup) return { error: `${dup} already has that email. Merge the two instead.`, values };
   const { data, error } = await owner.supabase.from("candidates").update(result.data).eq("id", id).select("id").maybeSingle();
   if (error || !data) return { error: "The candidate could not be saved. Refresh and try again.", values };
 

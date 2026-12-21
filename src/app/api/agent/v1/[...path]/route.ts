@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { authenticateAgent, KeyCheckError, redactSecrets } from "@/lib/agent-api/keys";
+import { authenticateAgent, checkRateLimit, KeyCheckError, redactSecrets } from "@/lib/agent-api/keys";
 import { routeAgentRequest } from "@/lib/agent-api/handlers";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -20,6 +20,14 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
     return NextResponse.json({ error: "Key check failed on the server. The key was not judged." }, { status: 503 });
   }
   if (!agent) return NextResponse.json({ error: "Missing or invalid API key." }, { status: 401 });
+
+  const limit = await checkRateLimit(agent);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: `Rate limit reached (${agent.rateLimitPerMinute} requests a minute for this key). Retry after ${limit.retryAfter} seconds.` },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfter) } },
+    );
+  }
 
   let body: Record<string, unknown> = {};
   if (request.method === "POST" || request.method === "PATCH") {
@@ -51,3 +59,4 @@ type Params = { params: Promise<{ path: string[] }> };
 export const GET = (r: NextRequest, { params }: Params) => handle(r, params);
 export const POST = (r: NextRequest, { params }: Params) => handle(r, params);
 export const PATCH = (r: NextRequest, { params }: Params) => handle(r, params);
+export const DELETE = (r: NextRequest, { params }: Params) => handle(r, params);

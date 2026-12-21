@@ -5,7 +5,7 @@ import { sha256Hex } from "@/lib/crypto";
 
 // A database stub that fails the test if any query is attempted.
 const noDb = new Proxy({}, { get: () => { throw new Error("database should not be touched"); } }) as never;
-const agent = { keyId: "k", name: "Chad", actor: "agent:chad" };
+const agent = { keyId: "k", name: "Chad", actor: "agent:chad", scopes: ["read", "write"] as ("read" | "write" | "delete")[] };
 const ctx = (body: Record<string, unknown> = {}) => ({ db: noDb, agent, query: new URLSearchParams(), body });
 
 describe("agent API keys", () => {
@@ -28,14 +28,18 @@ describe("agent API keys", () => {
 
 describe("agent API routing", () => {
   it("answers health without touching the database", async () => {
-    expect(await routeAgentRequest("GET", ["health"], ctx())).toEqual({ status: 200, body: { ok: true, agent: "Chad" } });
+    expect(await routeAgentRequest("GET", ["health"], ctx())).toEqual({
+      status: 200,
+      body: { ok: true, agent: "Chad", scopes: ["read", "write"] },
+    });
   });
 
-  it("returns 404 for unknown paths, bad ids, deletes, and deep paths", async () => {
+  it("returns 404 for unknown paths, bad ids, deletes of things that cannot be deleted, and deep paths", async () => {
     for (const [method, path] of [
       ["GET", ["nope"]],
       ["GET", ["candidates", "not-a-uuid"]],
-      ["DELETE", ["candidates", "11111111-1111-4111-8111-111111111111"]],
+      ["DELETE", ["notes", "11111111-1111-4111-8111-111111111111"]],
+      ["DELETE", ["candidates"]],
       ["GET", ["candidates", "11111111-1111-4111-8111-111111111111", "extra"]],
     ] as const) {
       expect((await routeAgentRequest(method, [...path], ctx())).status, `${method} ${path.join("/")}`).toBe(404);
@@ -56,7 +60,7 @@ describe("agent API query checks", () => {
     const c = { ...ctx(), query: new URLSearchParams("since=not-a-date") };
     // since is checked after the query is built, so give it a chainable stub that records nothing.
     const chain: Record<string, unknown> = {};
-    for (const m of ["select", "order", "limit", "or", "eq", "gte"]) chain[m] = () => chain;
+    for (const m of ["select", "order", "limit", "or", "eq", "gte", "is", "not", "range"]) chain[m] = () => chain;
     const db = { from: () => chain } as never;
     expect((await routeAgentRequest("GET", ["candidates"], { ...c, db })).status).toBe(400);
     expect((await routeAgentRequest("GET", ["contacts"], { ...c, db })).status).toBe(400);
@@ -70,7 +74,7 @@ function fakeDb(rows: Record<string, Record<string, unknown>[]>, calls: Call[] =
     let result: Record<string, unknown>[] = rows[table] ?? [];
     const chain: Record<string, unknown> = {};
     const rec = (op: string) => (...args: unknown[]) => { calls.push({ table, op, args }); return chain; };
-    for (const op of ["select", "order", "limit", "ilike", "not", "eq", "or", "gte"]) chain[op] = rec(op);
+    for (const op of ["select", "order", "limit", "ilike", "not", "eq", "or", "gte", "is", "in", "neq", "range", "update"]) chain[op] = rec(op);
     chain.insert = (row: Record<string, unknown>) => {
       calls.push({ table, op: "insert", args: [row] });
       result = [{ id: "22222222-2222-4222-8222-222222222222", ...row }];
@@ -134,13 +138,30 @@ describe("agent API agreements", () => {
     }
   });
 
-  it("rejects a bad status or company id, and has no way to create, change or send one", async () => {
-    expect((await routeAgentRequest("GET", ["agreements"], { ...ctx(), query: new URLSearchParams("status=signed") })).status).toBe(400);
+  it("rejects a bad status or company id, and cannot delete one", async () => {
+    expect((await routeAgentRequest("GET", ["agreements"], { ...ctx(), query: new URLSearchParams("status=bogus") })).status).toBe(400);
     expect((await routeAgentRequest("GET", ["agreements"], { ...ctx(), query: new URLSearchParams("company_id=nope") })).status).toBe(400);
     const id = "55555555-5555-4555-8555-555555555555";
-    for (const [method, path] of [["POST", ["agreements"]], ["PATCH", ["agreements", id]], ["DELETE", ["agreements", id]]] as const) {
-      expect((await routeAgentRequest(method, [...path], ctx())).status, `${method} ${path.join("/")}`).toBe(404);
-    }
+    expect((await routeAgentRequest("DELETE", ["agreements", id], ctx())).status).toBe(404);
+  });
+
+  it("records a client agreement for tracking, but never changes a signing request", async () => {
+    expect((await routeAgentRequest("POST", ["agreements"], ctx({ company_id: CO, status: "signed" }))).status).toBe(422);
+    const calls: Call[] = [];
+    const db = fakeDb({ companies: [{ id: CO }], client_agreements: [] }, calls);
+    const r = await routeAgentRequest("POST", ["agreements"], {
+      ...ctx({ company_id: CO, agreement_type: "annual hr agency agreement", status: "needed", renews_annually: true }),
+      db,
+    });
+    expect(r.status).toBe(201);
+    expect(calls.find((c) => c.table === "client_agreements" && c.op === "insert")?.args[0]).toMatchObject({
+      agreement_type: "annual hr agency agreement",
+      status: "needed",
+      renews_annually: true,
+    });
+    const signing = fakeDb({ client_agreements: [], signature_requests: [{ id: "s1" }] });
+    const id = "55555555-5555-4555-8555-555555555555";
+    expect((await routeAgentRequest("PATCH", ["agreements", id], { ...ctx({ status: "signed" }), db: signing })).status).toBe(403);
   });
 });
 
@@ -176,5 +197,71 @@ describe("agent API candidate files", () => {
       body: { candidate_id: id, folder: "resumes", file_name: "cv.pdf", content_base64: pdf } });
     expect(res).toEqual({ status: 200, body: { document: existing, created: false } });
     expect(seen).toContain(`eq:sha256,${existing.sha256}`);
+  });
+});
+
+describe("agent API scopes, delete and pagination", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+
+  it("needs the delete scope to archive, delete or merge", async () => {
+    for (const [method, path] of [
+      ["DELETE", ["companies", id]],
+      ["DELETE", ["candidates", id]],
+      ["POST", ["merges"]],
+    ] as const) {
+      expect((await routeAgentRequest(method, [...path], ctx())).status, `${method} ${path.join("/")}`).toBe(403);
+    }
+  });
+
+  it("a read-only key cannot write", async () => {
+    const reader = { ...agent, scopes: ["read"] as ("read" | "write" | "delete")[] };
+    const r = await routeAgentRequest("POST", ["notes"], { db: noDb, agent: reader, query: new URLSearchParams(), body: { body: "x" } });
+    expect(r.status).toBe(403);
+  });
+
+  it("archives by default and deletes only with permanent=true", async () => {
+    const deleter = { ...agent, scopes: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
+    const rpcs: { fn: string; args: Record<string, unknown> }[] = [];
+    const db = {
+      rpc: async (fn: string, args: Record<string, unknown>) => {
+        rpcs.push({ fn, args });
+        return fn === "crm_delete_record"
+          ? { data: { name: "Test", storage_paths: [] }, error: null }
+          : { data: { name: "Test", changed: true }, error: null };
+      },
+    } as never;
+    const base = { db, agent: deleter, body: {} };
+    const a = await routeAgentRequest("DELETE", ["candidates", id], { ...base, query: new URLSearchParams() });
+    expect(a).toEqual({ status: 200, body: { id, kind: "candidate", name: "Test", archived: true } });
+    const d = await routeAgentRequest("DELETE", ["candidates", id], { ...base, query: new URLSearchParams("permanent=true") });
+    expect(d.body).toMatchObject({ deleted: true });
+    expect(rpcs.map((r) => r.fn)).toEqual(["crm_set_archived", "crm_delete_record"]);
+    expect(rpcs[1].args).toEqual({ p_kind: "candidate", p_id: id, p_actor: "agent:chad" });
+  });
+
+  it("passes the database's refusal through as 409", async () => {
+    const deleter = { ...agent, scopes: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
+    const db = {
+      rpc: async () => ({ data: null, error: { message: "crm_blocked: Mia has a signed candidate agreement. Archive it instead." } }),
+    } as never;
+    const r = await routeAgentRequest("DELETE", ["candidates", id], { db, agent: deleter, body: {}, query: new URLSearchParams("permanent=true") });
+    expect(r).toEqual({ status: 409, body: { error: "Mia has a signed candidate agreement. Archive it instead." } });
+  });
+
+  it("pages lists with offset and reports next_offset", async () => {
+    const calls: Call[] = [];
+    const rows = [{ id: "a" }, { id: "b" }];
+    const db = fakeDb({ companies: rows }, calls);
+    const r = await routeAgentRequest("GET", ["companies"], { ...ctx(), db, query: new URLSearchParams("limit=2&offset=4") });
+    expect(r.body).toMatchObject({ offset: 4, limit: 2, next_offset: 6 });
+    expect(calls.find((c) => c.op === "range")?.args).toEqual([4, 5]);
+    expect(calls.find((c) => c.op === "is")?.args).toEqual(["archived_at", null]);
+  });
+
+  it("updates a contact, refusing an email another contact has", async () => {
+    const contact = "66666666-6666-4666-8666-666666666666";
+    const db = fakeDb({ contacts: [{ id: contact, company_id: CO, name: "Ken", email: "ken@example.com" }] });
+    const r = await routeAgentRequest("PATCH", ["contacts", contact], { ...ctx({ email: "taken@example.com" }), db });
+    expect(r.status).toBe(409);
   });
 });

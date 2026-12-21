@@ -43,7 +43,22 @@ export type AuditAction =
   | "candidate_copy_downloaded"
   // Agent API
   | "api_key_created"
-  | "api_key_revoked";
+  | "api_key_revoked"
+  // Delete, archive, merge and recruiting (2026-12-20). record_deleted,
+  // record_archived, record_restored and records_merged are written by the
+  // database functions in migration 0005.
+  | "record_deleted"
+  | "record_archived"
+  | "record_restored"
+  | "records_merged"
+  | "task_updated"
+  | "job_created"
+  | "job_updated"
+  | "candidate_submitted"
+  | "submission_updated"
+  | "client_agreement_created"
+  | "client_agreement_updated"
+  | "records_imported";
 
 export type AuditEntry = {
   actor: string; // 'owner:<uuid>' | 'client' | 'system'

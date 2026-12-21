@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RecordLifecycle } from "@/components/crm/record-lifecycle";
 import { notFound } from "next/navigation";
 import { requireOwner } from "@/lib/owner";
 import { isUuid } from "@/lib/records";
@@ -57,6 +58,7 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
           <div className="mt-2 flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-semibold text-slate-900">{deal.name}</h1>
             <StageBadge stage={deal.stage} />
+            {deal.archived_at ? <span className="rounded-full bg-zinc-200 px-3 py-1 text-xs font-semibold text-zinc-700">Archived</span> : null}
           </div>
           {company ? (
             <Link href={`/companies/${company.id}`} className="text-sm text-sky-900 hover:underline">
@@ -86,6 +88,13 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
               Move
             </button>
           </form>
+          <RecordLifecycle
+            kind="deal"
+            id={id}
+            name={deal.name}
+            archived={!!deal.archived_at}
+            afterDeleteHref={company ? `/companies/${company.id}` : "/deals"}
+          />
           <Link
             href={`/deals/${id}/edit`}
             className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100"

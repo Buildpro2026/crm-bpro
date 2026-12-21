@@ -22,6 +22,10 @@ import { formatIsoDate, formatUsd } from "@/lib/crm";
 import { COMPANY_FOLDERS } from "@/lib/files";
 import { FilesPanel } from "@/components/crm/files-panel";
 import { generateAboutBuildProAction } from "../../file-actions";
+import { MergeInto, RecordLifecycle } from "@/components/crm/record-lifecycle";
+import { ClientAgreementsPanel, JobsPanel, OutreachLine } from "@/components/crm/recruiting-panels";
+import { COMPANY_LEAD_TYPES, CONTACT_LEAD_TYPES, labelOf, OUTREACH_STATUSES } from "@/lib/recruiting";
+import { centralToday } from "@/lib/crm";
 import {
   countersignSignatureRequestAction,
   revokeSignatureRequestAction,
@@ -37,15 +41,16 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
   const { data: company } = await supabase.from("companies").select("*").eq("id", id).maybeSingle();
   if (!company) notFound();
 
-  const [contactsRes, documentsRes, requestsRes, auditRes, dealsRes, notesRes, tasksRes] = await Promise.all([
-    supabase.from("contacts").select("*").eq("company_id", id).order("name"),
+  const [contactsRes, documentsRes, requestsRes, auditRes, dealsRes, notesRes, tasksRes, jobsRes, agreementsRes, othersRes] = await Promise.all([
+    supabase.from("contacts").select("*").eq("company_id", id).is("archived_at", null).order("name"),
     supabase.from("documents").select("*").eq("company_id", id).order("created_at", { ascending: false }),
     supabase.from("signature_requests").select("*").eq("company_id", id).order("created_at", { ascending: false }),
-    supabase.from("audit_log").select("*").eq("company_id", id).order("created_at", { ascending: true }).limit(1000),
+    supabase.from("audit_log").select("*").eq("company_ref", id).order("created_at", { ascending: true }).limit(1000),
     supabase
       .from("deals")
       .select("id, name, stage, estimated_value, expected_close_date, position_title")
       .eq("company_id", id)
+      .is("archived_at", null)
       .order("updated_at", { ascending: false }),
     supabase
       .from("notes")
@@ -59,7 +64,18 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
       .eq("company_id", id)
       .eq("status", "open")
       .order("due_date", { ascending: true, nullsFirst: false }),
+    supabase.from("jobs").select("*").eq("company_id", id).is("archived_at", null).order("opened_on", { ascending: false }),
+    supabase.from("client_agreements").select("*").eq("company_id", id).is("archived_at", null).order("created_at", { ascending: false }),
+    supabase.from("companies").select("id, name, status, archived_at").neq("id", id).order("name").limit(500),
   ]);
+  const jobs = jobsRes.data ?? [];
+  const { data: jobSubmissions } = jobs.length
+    ? await supabase
+        .from("submissions")
+        .select("id, job_id, candidate_id, status, submitted_at, interview_at, candidates(full_name)")
+        .in("job_id", jobs.map((j) => j.id))
+        .order("submitted_at", { ascending: false })
+    : { data: [] };
 
   const deals = dealsRes.data ?? [];
   const dealNames = new Map(deals.map((d) => [d.id as string, d.name as string]));
@@ -97,6 +113,9 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
           <div className="mt-2 flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-semibold text-slate-900">{company.name}</h1>
             <CompanyStatusBadge status={company.status} />
+            {company.archived_at ? (
+              <span className="rounded-full bg-zinc-200 px-3 py-1 text-xs font-semibold text-zinc-700">Archived</span>
+            ) : null}
           </div>
           <p className="text-sm text-slate-600">
             {[company.industry, [company.hq_city, company.hq_state].filter(Boolean).join(", ")]
@@ -112,6 +131,13 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
             {company.website ? <span className="text-sky-900">{company.website}</span> : null}
             {company.source ? <span className="text-slate-500">Source: {company.source}</span> : null}
           </p>
+          <OutreachLine
+            leadType={company.lead_type}
+            leadTypes={COMPANY_LEAD_TYPES}
+            status={company.contact_status}
+            lastContacted={company.last_contacted_at}
+            owner={company.owner}
+          />
         </div>
         <div className="flex flex-wrap gap-2">
           <Link
@@ -126,8 +152,19 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
           >
             Edit company
           </Link>
+          <RecordLifecycle kind="company" id={id} name={company.name} archived={!!company.archived_at} afterDeleteHref="/companies" />
         </div>
       </div>
+
+      <MergeInto
+        kind="company"
+        keepId={id}
+        keepName={company.name}
+        options={(othersRes.data ?? []).map((c) => ({
+          id: c.id,
+          label: `${c.name}${c.archived_at ? " (archived)" : ""}${c.status === "inactive" ? " (inactive)" : ""}`,
+        }))}
+      />
 
       {company.notes ? (
         <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
@@ -166,6 +203,20 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
           </ul>
         )}
       </section>
+
+      <JobsPanel
+        companyId={id}
+        jobs={jobs}
+        submissions={(jobSubmissions ?? []) as never}
+        deals={deals.map((d) => ({ id: d.id as string, name: d.name as string }))}
+      />
+
+      <ClientAgreementsPanel
+        companyId={id}
+        agreements={agreementsRes.data ?? []}
+        contacts={contacts.map((c) => ({ id: c.id as string, name: c.name as string }))}
+        today={centralToday()}
+      />
 
       {/* Tasks and notes */}
       <div className="grid gap-8 lg:grid-cols-2">
@@ -211,6 +262,11 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
                   <p className="font-medium text-slate-900">{c.name}</p>
                   <p className="text-slate-600">
                     {[c.title, c.email, c.phone].filter(Boolean).join("  |  ") || "No details"}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {[labelOf(CONTACT_LEAD_TYPES, c.lead_type), labelOf(OUTREACH_STATUSES, c.contact_status), c.owner ? `Owner: ${c.owner}` : ""]
+                      .filter(Boolean)
+                      .join("  |  ")}
                   </p>
                 </div>
                 <Link

@@ -7,8 +7,8 @@ import { DEAL_STAGES } from "@/lib/crm";
 // choices. The server re-checks that the contact belongs to the company.
 export async function dealFormFields(supabase: SupabaseClient): Promise<FieldSpec[]> {
   const [companiesRes, contactsRes] = await Promise.all([
-    supabase.from("companies").select("id, name").order("name"),
-    supabase.from("contacts").select("id, name, company_id").order("name"),
+    supabase.from("companies").select("id, name").is("archived_at", null).order("name"),
+    supabase.from("contacts").select("id, name, company_id").is("archived_at", null).order("name"),
   ]);
   const companies = companiesRes.data ?? [];
   const companyName = new Map(companies.map((c) => [c.id as string, c.name as string]));

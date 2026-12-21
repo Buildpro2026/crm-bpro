@@ -20,7 +20,15 @@ export function bearerToken(authorization: string | null): string | null {
   return match[1];
 }
 
-export type Agent = { keyId: string; name: string; actor: string };
+export const SCOPES = ["read", "write", "delete"] as const;
+export type Scope = (typeof SCOPES)[number];
+export function isScope(v: string): v is Scope {
+  return (SCOPES as readonly string[]).includes(v);
+}
+
+// scopes and rateLimitPerMinute are optional so a database without migration
+// 0005 still authenticates keys (as read and write, unlimited).
+export type Agent = { keyId: string; name: string; actor: string; scopes?: Scope[]; rateLimitPerMinute?: number };
 
 // The key could not be checked (database unreachable or server misconfigured).
 // Distinct from a wrong key, so a server fault is never reported as "invalid API key".
@@ -46,7 +54,7 @@ export async function authenticateAgent(authorization: string | null): Promise<A
   try {
     result = await createAdminClient()
       .from("api_keys")
-      .select("id, name, revoked_at")
+      .select("*")
       .eq("key_hash", sha256Hex(token))
       .maybeSingle();
   } catch (err) {
@@ -58,5 +66,27 @@ export async function authenticateAgent(authorization: string | null): Promise<A
   const admin = createAdminClient();
   await admin.from("api_keys").update({ last_used_at: new Date().toISOString() }).eq("id", data.id);
   const slug = data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "agent";
-  return { keyId: data.id, name: data.name, actor: `agent:${slug}` };
+  const scopes = Array.isArray(data.scopes) ? (data.scopes as string[]).filter(isScope) : (["read", "write"] as Scope[]);
+  return {
+    keyId: data.id,
+    name: data.name,
+    actor: `agent:${slug}`,
+    scopes,
+    rateLimitPerMinute: typeof data.rate_limit_per_minute === "number" ? data.rate_limit_per_minute : undefined,
+  };
+}
+
+// Counts this request against the key's per-minute limit. Fails open if the
+// counter itself errors (for example before migration 0005), so a counter
+// fault never locks the agents out; the fault is logged.
+export async function checkRateLimit(agent: Agent): Promise<{ allowed: true } | { allowed: false; retryAfter: number }> {
+  if (!agent.rateLimitPerMinute) return { allowed: true };
+  const { data, error } = await createAdminClient().rpc("api_rate_hit", { p_key: agent.keyId, p_limit: agent.rateLimitPerMinute });
+  if (error || !Array.isArray(data) || data.length === 0) {
+    if (error) console.error("rate limit check failed:", redactSecrets(error.message));
+    return { allowed: true };
+  }
+  const row = data[0] as { allowed: boolean; reset_at: string };
+  if (row.allowed) return { allowed: true };
+  return { allowed: false, retryAfter: Math.max(1, Math.ceil((Date.parse(row.reset_at) - Date.now()) / 1000)) };
 }

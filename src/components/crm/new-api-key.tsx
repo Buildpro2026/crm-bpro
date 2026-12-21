@@ -6,6 +6,9 @@ import { CopyButton } from "@/components/copy-button";
 
 export function NewApiKey() {
   const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<string[]>(["read", "write"]);
+  const [limit, setLimit] = useState("120");
+  const toggle = (sc: string) => setScopes((cur) => (cur.includes(sc) ? cur.filter((x) => x !== sc) : [...cur, sc]));
   const [result, setResult] = useState<CreateKeyResult | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -16,7 +19,7 @@ export function NewApiKey() {
         onSubmit={(e) => {
           e.preventDefault();
           startTransition(async () => {
-            const r = await createApiKeyAction(name);
+            const r = await createApiKeyAction(name, scopes, Number(limit));
             setResult(r);
             if (r.ok) setName("");
           });
@@ -30,6 +33,32 @@ export function NewApiKey() {
             maxLength={100}
             placeholder="For example, Chad"
             className="mt-1 block w-64 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+          />
+        </label>
+        <fieldset className="text-sm">
+          <legend className="font-medium text-slate-800">Permissions</legend>
+          <div className="mt-1 flex flex-wrap gap-3">
+            {[
+              ["read", "Read"],
+              ["write", "Create and update"],
+              ["delete", "Archive, delete and merge"],
+            ].map(([v, l]) => (
+              <label key={v} className="flex items-center gap-1.5">
+                <input type="checkbox" checked={scopes.includes(v)} onChange={() => toggle(v)} />
+                {l}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <label className="text-sm">
+          <span className="block font-medium text-slate-800">Requests a minute</span>
+          <input
+            type="number"
+            min={1}
+            max={6000}
+            value={limit}
+            onChange={(e) => setLimit(e.target.value)}
+            className="mt-1 block w-28 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
           />
         </label>
         <button

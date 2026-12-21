@@ -14,6 +14,9 @@ import { NotesTimeline } from "@/components/crm/notes-timeline";
 import { TaskQuickAdd } from "@/components/crm/task-quick-add";
 import { TaskList } from "@/components/crm/task-list";
 import { revokeCandidateLinkAction } from "../actions";
+import { MergeInto, RecordLifecycle } from "@/components/crm/record-lifecycle";
+import { OutreachLine, SubmissionsPanel } from "@/components/crm/recruiting-panels";
+import { formatCentralDate } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +35,7 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
   const { data: c } = await supabase.from("candidates").select("*").eq("id", id).maybeSingle();
   if (!c) notFound();
 
-  const [filesRes, notesRes, tasksRes, agreementsRes, auditRes] = await Promise.all([
+  const [filesRes, notesRes, tasksRes, agreementsRes, auditRes, submissionsRes, openJobsRes, othersRes] = await Promise.all([
     supabase
       .from("documents")
       .select("id, file_name, folder, kind, size_bytes, created_at")
@@ -50,7 +53,20 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
       .select("id, status, created_at, expires_at, signed_at, signed_document_id")
       .eq("candidate_id", id)
       .order("created_at", { ascending: false }),
-    supabase.from("audit_log").select("id, action, created_at, ip_address").eq("candidate_id", id).order("created_at", { ascending: false }).limit(100),
+    supabase.from("audit_log").select("id, action, created_at, ip_address").eq("candidate_ref", id).order("created_at", { ascending: false }).limit(100),
+    supabase
+      .from("submissions")
+      .select("id, job_id, candidate_id, status, submitted_at, interview_at, jobs(title, company_id, companies(name))")
+      .eq("candidate_id", id)
+      .order("submitted_at", { ascending: false }),
+    supabase
+      .from("jobs")
+      .select("id, title, companies(name)")
+      .in("status", ["open", "on hold"])
+      .is("archived_at", null)
+      .order("opened_on", { ascending: false })
+      .limit(200),
+    supabase.from("candidates").select("id, full_name, email, archived_at").neq("id", id).ilike("full_name", `%${c.full_name.split(" ").slice(-1)[0].replace(/[%_\\,()]/g, "")}%`).limit(50),
   ]);
 
   const returnPath = `/candidates/${id}`;
@@ -69,9 +85,10 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
             <CandidateStatusBadge status={c.status} />
             {c.agreement_signed_at ? (
               <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-300">
-                Agreement signed
+                Agreement signed {formatCentralDate(c.agreement_signed_at)}
               </span>
             ) : null}
+            {c.archived_at ? <span className="rounded-full bg-zinc-200 px-3 py-1 text-xs font-semibold text-zinc-700">Archived</span> : null}
           </div>
           <p className="text-sm text-slate-600">
             {[c.current_title, c.current_employer, [c.city, c.state].filter(Boolean).join(", ")].filter(Boolean).join("  |  ") ||
@@ -100,13 +117,38 @@ export default async function CandidatePage({ params }: { params: Promise<{ id: 
             ) : null}
           </p>
         </div>
-        <Link
-          href={`/candidates/${id}/edit`}
-          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100"
-        >
-          Edit candidate
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/candidates/${id}/edit`}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100"
+          >
+            Edit candidate
+          </Link>
+          <RecordLifecycle kind="candidate" id={id} name={c.full_name} archived={!!c.archived_at} afterDeleteHref="/candidates" />
+        </div>
       </div>
+
+      <OutreachLine status={c.contact_status} lastContacted={c.last_contacted_at} owner={c.owner} />
+
+      <MergeInto
+        kind="candidate"
+        keepId={id}
+        keepName={c.full_name}
+        options={(othersRes.data ?? []).map((o) => ({
+          id: o.id,
+          label: `${o.full_name}${o.email ? ` (${o.email})` : ""}${o.archived_at ? " (archived)" : ""}`,
+        }))}
+      />
+
+      <SubmissionsPanel
+        candidateId={id}
+        submissions={(submissionsRes.data ?? []) as never}
+        openJobs={(openJobsRes.data ?? []).map((j) => ({
+          id: j.id as string,
+          title: j.title as string,
+          company: ((j.companies as unknown as { name: string } | null)?.name ?? "") as string,
+        }))}
+      />
 
       <section className="grid gap-4 rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-sm sm:grid-cols-3">
         <Fact label="Desired title" value={c.desired_title ?? "Not set"} />

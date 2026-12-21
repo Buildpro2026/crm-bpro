@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireOwner } from "@/lib/owner";
-import { isUuid } from "@/lib/records";
+import { fieldDefaults, isUuid } from "@/lib/records";
 import { CANDIDATE_FIELDS } from "@/lib/candidates";
 import { FieldForm } from "@/components/field-form";
 import { updateCandidateAction } from "../../actions";
@@ -15,11 +15,7 @@ export default async function EditCandidatePage({ params }: { params: Promise<{ 
   const { data: candidate } = await supabase.from("candidates").select("*").eq("id", id).maybeSingle();
   if (!candidate) notFound();
 
-  const defaults: Record<string, string> = {};
-  for (const f of CANDIDATE_FIELDS) {
-    const v = candidate[f.name];
-    defaults[f.name] = v === null || v === undefined ? "" : String(v);
-  }
+  const defaults = fieldDefaults(CANDIDATE_FIELDS, candidate);
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">

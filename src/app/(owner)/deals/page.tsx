@@ -12,6 +12,7 @@ export default async function DealsPage() {
     supabase
       .from("deals")
       .select("id, name, company_id, stage, estimated_value, expected_close_date, position_title, updated_at")
+      .is("archived_at", null)
       .order("updated_at", { ascending: false }),
     supabase.from("companies").select("id, name"),
   ]);
